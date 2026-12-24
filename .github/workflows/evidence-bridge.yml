@@ -1,0 +1,79 @@
+name: Evidence bridge
+
+# Mission Loop's evidence source. Polls GitHub PR/check state on a schedule
+# and publishes public/notes/evidence-snapshot.json. No token reaches the client.
+#
+# `build` reads the outside world and cannot write. `publish` can write, sees no
+# extra secret, and treats the snapshot as data. The snapshot earns the checks
+# `main` requires instead of bypassing them: scripts/publish-evidence-snapshot.mjs.
+on:
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: evidence-bridge
+  cancel-in-progress: false
+
+jobs:
+  build:
+    # A run started from another branch would use that branch's scripts, with these secrets.
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Pull evidence and write snapshot
+        env:
+          # Default GITHUB_TOKEN only reaches this repo. Set the
+          # EVIDENCE_BRIDGE_TOKEN secret to a PAT if EVIDENCE_REPOS should
+          # include other repos in the Codex ecosystem.
+          EVIDENCE_BRIDGE_TOKEN: ${{ secrets.EVIDENCE_BRIDGE_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          NOTION_TOKEN: ${{ secrets.NOTION_TOKEN }}
+          EVIDENCE_REPOS: edwardemoryphotography/legacy-codex
+        run: node scripts/evidence-bridge.mjs
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: evidence-snapshot
+          path: public/notes/evidence-snapshot.json
+          if-no-files-found: error
+          retention-days: 3
+
+  publish:
+    needs: build
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 70
+    permissions:
+      contents: write # the temporary branch, then main
+      actions: write # start ci.yml on the temporary branch
+      checks: read
+      statuses: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: evidence-snapshot
+          path: ${{ runner.temp }}/snapshot
+
+      - name: Verify the snapshot commit and move main to it
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git config user.name "evidence-bridge[bot]"
+          git config user.email "evidence-bridge@users.noreply.github.com"
+          node scripts/publish-evidence-snapshot.mjs "$RUNNER_TEMP/snapshot/evidence-snapshot.json"
