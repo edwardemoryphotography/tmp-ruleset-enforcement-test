@@ -17,10 +17,11 @@ const VERIFY_MINUTES = 20
 
 /**
  * Why a commit may not use the snapshot exemption, or null when it may.
- * @param {{ rawDiff: string, parents: string[], base: string, text: string }} commit
+ * @param {{ rawDiff: string, parents: string[], base: string, text: string, current: string }} commit
+ *   current: the snapshot on main now
  *   rawDiff: `git diff --raw --no-renames` between base and the commit
  */
-export function snapshotProblem({ rawDiff, parents, base, text }) {
+export function snapshotProblem({ rawDiff, parents, base, text, current }) {
   if (parents.length !== 1 || parents[0] !== base) return 'The commit is not a single step on top of main.'
   const changes = rawDiff.split('\n').filter(Boolean)
   if (changes.length !== 1) return `Expected 1 changed file, found ${changes.length}.`
@@ -31,6 +32,8 @@ export function snapshotProblem({ rawDiff, parents, base, text }) {
   let data
   try { data = JSON.parse(text) } catch { return 'The snapshot is not valid JSON.' }
   if (!data || !Array.isArray(data.records) || !Number.isFinite(Date.parse(data.generatedAt))) return 'The snapshot has no records list or valid date.'
+  // Re-running an old failed job would otherwise put its saved, older snapshot back.
+  if (Date.parse(data.generatedAt) < Date.parse(JSON.parse(current).generatedAt)) return 'main already has a newer snapshot.'
   return null
 }
 
@@ -65,7 +68,7 @@ async function main([file]) {
 
     const problem = snapshotProblem({
       rawDiff: git('diff', '--raw', '--no-renames', base, sha),
-      parents: git('show', '-s', '--format=%P', sha).split(' '), base, text: git('show', `${sha}:${SNAPSHOT}`),
+      parents: git('show', '-s', '--format=%P', sha).split(' '), base, text: git('show', `${sha}:${SNAPSHOT}`), current: git('show', `${base}:${SNAPSHOT}`),
     })
     if (problem) { console.error(problem); return 1 }
 

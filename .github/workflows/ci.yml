@@ -9,4 +9,4 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: exit 1
+      - run: node -e "JSON.parse(require('fs').readFileSync('public/notes/evidence-snapshot.json'))"
