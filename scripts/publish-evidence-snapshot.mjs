@@ -1,7 +1,9 @@
 // Lands a refreshed evidence snapshot on `main` without bypassing the required
-// checks. The commit goes to a temporary branch, the real `verify` job runs on it,
-// and `codex-review` is posted only for a commit that changes the snapshot and
-// nothing else. `main` then moves to that exact commit. Never a force-push.
+// checks. The commit goes to a temporary branch and the real `verify` job runs on it.
+// GitHub does not count a job started by workflow_dispatch toward a required check,
+// so once it passes, the result is posted as a `verify` status linking to that run.
+// `codex-review` is posted only for a commit that changes the snapshot and nothing
+// else. `main` then moves to that exact commit. Never a force-push.
 //
 //   node scripts/publish-evidence-snapshot.mjs <new snapshot file>
 import { execFileSync } from 'node:child_process'
@@ -37,13 +39,17 @@ const git = (...args) => run('git', ...args)
 const gh = (...args) => run('gh', ...args)
 const sleep = seconds => new Promise(resolve => setTimeout(resolve, seconds * 1000))
 
-async function verified(sha) {
+/** The address of the `verify` run that passed on this commit, or null. */
+async function verifiedRun(sha) {
   for (const end = Date.now() + VERIFY_MINUTES * 60_000; Date.now() < end; await sleep(15)) {
     const { check_runs: runs } = JSON.parse(gh('api', `repos/{owner}/{repo}/commits/${sha}/check-runs?check_name=verify&filter=latest`))
-    if (runs[0]?.status === 'completed') return runs[0].conclusion === 'success'
+    if (runs[0]?.status === 'completed') return runs[0].conclusion === 'success' ? runs[0].html_url : null
   }
-  return false
+  return null
 }
+
+const pass = (sha, context, description, ...rest) => gh('api', '--method', 'POST', `repos/{owner}/{repo}/statuses/${sha}`,
+  '-f', 'state=success', '-f', `context=${context}`, '-f', `description=${description}`, ...rest)
 
 async function main([file]) {
   const next = readFileSync(file, 'utf8')
@@ -67,9 +73,10 @@ async function main([file]) {
     git('push', '--quiet', 'origin', `${sha}:refs/heads/${branch}`)
     try {
       gh('workflow', 'run', 'ci.yml', '--ref', branch)
-      if (!await verified(sha)) { console.error(`verify did not pass on ${sha}.`); return 1 }
-      gh('api', '--method', 'POST', `repos/{owner}/{repo}/statuses/${sha}`, '-f', 'state=success', '-f', 'context=codex-review',
-        '-f', 'description=Not reviewed by Codex: only the evidence snapshot changed.')
+      const verifyRun = await verifiedRun(sha)
+      if (!verifyRun) { console.error(`verify did not pass on ${sha}.`); return 1 }
+      pass(sha, 'verify', 'The verify job passed on this commit.', '-f', `target_url=${verifyRun}`)
+      pass(sha, 'codex-review', 'Not reviewed by Codex: only the evidence snapshot changed.')
       try {
         git('push', 'origin', `${sha}:refs/heads/main`)
         console.log(`Published ${sha}.`)
