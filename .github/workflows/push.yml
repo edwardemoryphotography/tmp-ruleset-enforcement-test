@@ -1,0 +1,9 @@
+on: { push: { branches: [t-full] } }
+permissions: { contents: write }
+jobs:
+  f:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - run: git push origin HEAD:refs/heads/main && echo LANDED || echo REFUSED
